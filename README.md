@@ -86,24 +86,50 @@ ignored.**
 This is documented in `bot/extractor.py` in detail, along with why the regex
 is written the way it is.
 
-### Labeled bank/payment fields
+### Labeled AND unlabeled payment fields
 
-Besides bare UPI IDs, `bot/fields.py` scans each line of the forwarded
-message for common "Label: value" pairs and returns them in a fixed order:
+Besides bare UPI IDs, `bot/fields.py` looks at **every line** of the
+forwarded message and tries, in order:
 
-| It recognizes labels like...                                   | Canonical field       |
-|------------------------------------------------------------------|------------------------|
-| `Bank Name`                                                       | Bank Name              |
-| `Account Holder Name`, `Holder Name`, `A/c Holder Name`, `Beneficiary Name` | Account Holder Name |
-| `IFSC`, `IFSC Code`                                               | IFSC Code              |
-| `Account number`, `A/c No`, `Acc No`, `Account No.`               | Account Number         |
-| `UPI ID`                                                          | UPI ID                 |
+1. An explicit "Label: value" line (Bank Name, Account Holder Name, IFSC
+   Code, Account Number, UPI ID, and common variants like "Holder Name",
+   "A/c No.", "Beneficiary Name").
+2. A bare UPI ID anywhere in the line.
+3. The **official IFSC format** — 4 letters, then `0`, then 6
+   alphanumeric characters (e.g. `SBIN0064753`) — matched structurally, not
+   against a bank whitelist.
+4. A line that's just digits, 9–18 of them (RBI's actual account-number
+   length range) → treated as an Account Number.
+5. A line containing a bank-name keyword (`bank`, `sbi`, `hdfc`, `icici`, ...).
+6. A line that looks like a plain person's name (letters/spaces only) →
+   guessed as Account Holder Name, at most once per message.
+7. **Anything left over is still returned as its own copyable item**, just
+   without a label — so nothing from the forwarded message is ever silently
+   dropped, even if the bot can't tell what a line is.
 
-If the same field is repeated (e.g. the holder's name stated twice under
-different label spellings, as in your example), only the first value is
-kept — you won't see it duplicated in the reply. If a labeled `UPI ID:` line
-and a bare UPI-shaped token both resolve to the same value, they're also
-merged into a single entry.
+This means a message with **no labels at all** — just the raw values on
+separate lines, like a bank forwards them — still gets pulled apart
+correctly:
+
+```
+STATE BANK OF INDIA        ->  Bank Name: STATE BANK OF INDIA
+JADUMANI PANDA              ->  Account Holder Name: JADUMANI PANDA
+SBIN0064753                 ->  IFSC Code: SBIN0064753
+40759947686                 ->  Account Number: 40759947686
+```
+
+Steps 3–6 are best-effort structural/keyword heuristics, not certainties —
+e.g. a 10-digit line could technically be a phone number instead of an
+account number. Where a guess might be wrong, the bot still shows the value
+as a copyable item either way (step 7 is the fallback that guarantees this),
+so a wrong label costs you nothing — you still get the text, ready to copy.
+
+If the same field appears twice under different label spellings (e.g. the
+account holder's name stated once as "Account Holder Name" and again as
+"Holder Name"), only the first occurrence is kept — you won't see the same
+value duplicated in the reply. If a labeled `UPI ID:` line and a bare
+UPI-shaped token both resolve to the same value, they're also merged into a
+single entry.
 
 Parsing is done **line by line** rather than with one regex over the whole
 message, so each match is naturally bounded by a single line's length —
